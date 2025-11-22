@@ -1,0 +1,312 @@
+---
+title: "mylm625: A From-Scratch Linear Model"
+output: rmarkdown::html_vignette
+vignette: >
+  %\VignetteIndexEntry{mylm625: A From-Scratch Linear Model}
+  %\VignetteEngine{knitr::rmarkdown}
+  \usepackage[utf8]{inputenc}
+---
+
+```{r, include = FALSE}
+knitr::opts_chunk$set(
+  collapse = TRUE,
+  comment  = "#>",
+  fig.width = 6,
+  fig.height = 4
+)
+set.seed(625)
+```
+
+# Introduction
+
+The **mylm625** package implements an ordinary least squares (OLS)
+linear regression model *from scratch* in base R.
+
+The goals of the package are:
+
+- to demystify how `stats::lm()` works internally,
+- to provide a minimal and readable implementation of OLS,
+- to demonstrate good R package practices:
+  - S3 classes and methods,
+  - roxygen2 documentation,
+  - unit testing with **testthat**,
+  - and reproducible examples in a vignette.
+
+The main user-facing function is:
+
+- `my_lm()` – fit a linear model using a formula and data frame.
+
+Associated S3 methods include:
+
+- `print.my_lm()` – compact display of the model fit,
+- `summary.my_lm()` – coefficient table and model statistics,
+- `predict.my_lm()` – predictions on fitted or new data.
+
+In this vignette we:
+
+1. Show how to use `my_lm()` on simulated data,
+2. Compare the results to base R's `lm()` to demonstrate **correctness**, and
+3. Use `bench::mark()` to compare **efficiency** on a moderately-sized data set.
+
+Throughout we assume the package has already been installed and loaded.
+
+```{r}
+library(mylm625)
+```
+
+# A simple simulated example
+
+We start with a simple linear regression model
+
+\[
+y_i = \beta_0 + \beta_1 x_i + \varepsilon_i,\qquad \varepsilon_i \sim N(0, \sigma^2).
+\]
+
+```{r}
+n <- 200
+x <- rnorm(n)
+y <- 1 + 2 * x + rnorm(n, sd = 0.5)
+
+dat <- data.frame(y = y, x = x)
+head(dat)
+```
+
+Fit the model using both `my_lm()` and `lm()`:
+
+```{r}
+fit_mylm <- my_lm(y ~ x, data = dat)
+fit_lm   <- lm(y ~ x, data = dat)
+
+fit_mylm
+```
+
+A more detailed summary is obtained via the `summary()` method:
+
+```{r}
+summary(fit_mylm)
+```
+
+For comparison:
+
+```{r}
+summary(fit_lm)
+```
+
+# Correctness: comparing to `lm()`
+
+The implementation of `my_lm()` uses the usual OLS normal equations
+
+\[
+\hat{\beta} = (X^\top X)^{-1} X^\top y,
+\]
+
+and computes fitted values, residuals, residual standard error, and
+coefficient standard errors using basic linear algebra.
+
+We now compare `my_lm()` and `lm()` on several key quantities to
+demonstrate that the implementation is correct up to numerical precision.
+
+## Coefficients
+
+```{r}
+coef(fit_mylm)
+coef(fit_lm)
+
+all.equal(
+  unname(coef(fit_mylm)),
+  unname(coef(fit_lm)),
+  tolerance = 1e-10
+)
+```
+
+## Fitted values and residuals
+
+```{r}
+all.equal(
+  unname(fit_mylm$fitted.values),
+  unname(fitted(fit_lm)),
+  tolerance = 1e-10
+)
+
+all.equal(
+  unname(fit_mylm$residuals),
+  unname(residuals(fit_lm)),
+  tolerance = 1e-10
+)
+```
+
+## Residual standard error and R-squared
+
+```{r}
+sum_mylm <- summary(fit_mylm)
+sum_lm   <- summary(fit_lm)
+
+c(my_lm_sigma = sum_mylm$sigma,
+  lm_sigma    = sum_lm$sigma)
+
+c(my_lm_r2 = fit_mylm$r.squared,
+  lm_r2    = sum_lm$r.squared)
+
+c(my_lm_adj_r2 = fit_mylm$adj.r.squared,
+  lm_adj_r2    = sum_lm$adj.r.squared)
+```
+
+The results from `my_lm()` and `lm()` agree to many decimal places.
+
+# Visual comparison
+
+We can also visualize the fitted regression lines.
+
+```{r}
+plot(x, y,
+     pch = 19, col = "grey40",
+     main = "my_lm vs lm: fitted regression line",
+     xlab = "x", ylab = "y")
+
+abline(a = coef(fit_mylm)[1], b = coef(fit_mylm)[2],
+       col = "steelblue", lwd = 2)
+
+abline(a = coef(fit_lm)[1], b = coef(fit_lm)[2],
+       col = "red", lwd = 1, lty = 2)
+
+legend("topleft",
+       legend = c("my_lm", "lm"),
+       col    = c("steelblue", "red"),
+       lwd    = c(2, 1),
+       lty    = c(1, 2),
+       bty    = "n")
+```
+
+The two fitted lines should essentially overlap.
+
+# A small simulation study
+
+To further check correctness over a range of scenarios, we run a small
+simulation study for several sample sizes.
+
+```{r}
+one_run <- function(n, seed = NULL) {
+  if (!is.null(seed)) set.seed(seed)
+  x <- rnorm(n)
+  y <- 1 + 2 * x + rnorm(n, sd = 0.5)
+  dat <- data.frame(y = y, x = x)
+
+  fit_mylm <- my_lm(y ~ x, data = dat)
+  fit_lm   <- lm(y ~ x, data = dat)
+
+  # maximum absolute difference in coefficients
+  max(abs(unname(coef(fit_mylm)) - unname(coef(fit_lm))))
+}
+
+ns  <- c(50, 200, 1000)
+seeds <- 1:length(ns)
+
+max_diffs <- mapply(one_run, n = ns, seed = seeds)
+data.frame(
+  n        = ns,
+  max_diff = max_diffs
+)
+```
+
+Even for different sample sizes, the maximum difference between
+coefficients from `my_lm()` and `lm()` is extremely small, supporting
+the correctness of the implementation.
+
+# Multiple regression example
+
+The same machinery works for multiple predictors.
+
+```{r}
+set.seed(2025)
+n  <- 300
+x1 <- rnorm(n)
+x2 <- rnorm(n)
+x3 <- rbinom(n, size = 1, prob = 0.3)
+
+y  <- 1 + 2 * x1 - 3 * x2 + 0.5 * x3 + rnorm(n, sd = 0.7)
+
+dat_multi <- data.frame(y, x1, x2, x3)
+
+fit_mylm_multi <- my_lm(y ~ x1 + x2 + x3, data = dat_multi)
+fit_lm_multi   <- lm(y ~ x1 + x2 + x3, data = dat_multi)
+
+summary(fit_mylm_multi)
+```
+
+Compare against `lm()`:
+
+```{r}
+summary(fit_lm_multi)
+
+all.equal(
+  unname(coef(fit_mylm_multi)),
+  unname(coef(fit_lm_multi)),
+  tolerance = 1e-10
+)
+```
+
+Again, the two fits agree closely.
+
+# Efficiency: benchmarking with `bench::mark()`
+
+Finally, we compare the runtime of `my_lm()` and `lm()` using the
+**bench** package. This is mainly for illustration; `mylm625` focuses on
+clarity rather than ultimate speed.
+
+> Note: you may need to install the package first:
+> `install.packages("bench")`.
+
+To avoid long run time during `R CMD check`, we set `eval = FALSE`
+below. You can run this chunk interactively in your own session.
+
+```{r, eval = FALSE}
+library(bench)
+
+set.seed(999)
+n <- 5000
+p <- 5
+
+X <- replicate(p, rnorm(n))
+colnames(X) <- paste0("x", 1:p)
+y <- 1 + X[, 1] - 2 * X[, 2] + rnorm(n, sd = 0.5)
+
+dat_bench <- data.frame(y = y, X)
+
+bench::mark(
+  lm    = lm(y ~ ., data = dat_bench),
+  my_lm = my_lm(y ~ ., data = dat_bench),
+  iterations = 20,
+  check = FALSE
+)
+```
+
+Typical results show that `my_lm()` is in the same ballpark as `lm()` in
+terms of runtime, though usually somewhat slower due to less
+optimization and more R-level work. This is expected and acceptable for
+an educational implementation.
+
+# Conclusion
+
+The **mylm625** package:
+
+- re-implements ordinary least squares (OLS) for linear regression,
+- provides a simple S3 interface with `my_lm()`, `summary()`, and `predict()`,
+- produces results that closely match base R's `lm()` across a range of
+  simulated scenarios,
+- and includes tests and examples illustrating correctness and usage.
+
+This vignette demonstrated:
+
+1. How to fit models using `my_lm()` on simulated data,
+2. How to compare `my_lm()` against `lm()` using `all.equal()` for
+   correctness,
+3. A small simulation study across several sample sizes, and
+4. How to benchmark runtime using `bench::mark()`.
+
+For more details, see the function documentation:
+
+```{r, eval = FALSE}
+?my_lm
+```
+
+and explore the source code in `R/my_lm.R`.
